@@ -2,6 +2,8 @@
 
 A GNOME Shell extension that displays today's mensa menu for University of Halle in the top panel.
 
+<img width="471" height="346" alt="grafik" src="https://github.com/user-attachments/assets/c2ae7adc-48d1-47d1-81f9-a3cab682a425" />
+
 ## Features
 
 ### 🍽️ **Menu Display**
