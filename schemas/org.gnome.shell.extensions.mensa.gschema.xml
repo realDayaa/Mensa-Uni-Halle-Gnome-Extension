@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema path="/org/gnome/shell/extensions/mensa/" id="org.gnome.shell.extensions.mensa">
+    <key name="selected-mensas" type="as">
+      <default>['3', '5', '7', '8', '9', '10', '12', '13', '14', '16', '17', '22']</default>
+      <summary>Selected Mensas</summary>
+      <description>List of mensa IDs that are selected to be shown</description>
+    </key>
+    <key name="current-mensa-index" type="i">
+      <default>0</default>
+      <summary>Current Mensa Index</summary>
+      <description>Index of the currently selected mensa in the selected mensas list</description>
+    </key>
+  </schema>
+</schemalist>

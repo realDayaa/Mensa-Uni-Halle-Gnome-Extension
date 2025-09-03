@@ -1,0 +1,39 @@
+/* Mensa Extension Styling */
+
+.mensa-menu-item {
+    padding: 8px 12px;
+    max-width: 400px;
+}
+
+.mensa-menu-item:hover {
+    background-color: rgba(255, 255, 255, 0.1);
+}
+
+.mensa-loading {
+    font-style: italic;
+    color: #999;
+}
+
+.mensa-error {
+    color: #ff6b6b;
+    font-style: italic;
+}
+
+.mensa-separator {
+    margin: 6px 0;
+}
+
+.mensa-more-info {
+    color: #999;
+    font-style: italic;
+}
+
+.mensa-info-link {
+    color: #3584e4;
+    font-style: italic;
+}
+
+.mensa-info-link:hover {
+    color: #1c71d8;
+    background-color: rgba(53, 132, 228, 0.1);
+}

@@ -1,0 +1,10 @@
+{
+	"name": "Mensa Uni Halle",
+	"description": "Schneller Überblick über tagesaktuelle Gerichte",
+	"uuid": "mensa@dayaa.de",
+	"shell-version": [
+		"46"
+	],
+	"settings-schema": "org.gnome.shell.extensions.mensa",
+	"icon": "icons/mensa-symbolic.svg"
+}
