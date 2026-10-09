@@ -20,6 +20,7 @@ import Clutter from "gi://Clutter";
 import GLib from "gi://GLib";
 import GObject from "gi://GObject";
 import Gio from "gi://Gio";
+import Pango from "gi://Pango";
 import Soup from "gi://Soup";
 import St from "gi://St";
 
@@ -31,6 +32,8 @@ import * as PanelMenu from "resource:///org/gnome/shell/ui/panelMenu.js";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
+
+import { parseMenu } from "./parser.js";
 
 const MENSAS = [
 	{ id: "3", name: "Harzmensa" },
@@ -47,18 +50,29 @@ const MENSAS = [
 	{ id: "22", name: "Mensa Lohmannstraße" },
 ];
 
+// Gap between the popup menu and the floating dish photo
+const PREVIEW_GAP = 8;
+
 const Indicator = GObject.registerClass(
 	class Indicator extends PanelMenu.Button {
-		_init(settings, dir) {
+		_init(settings, dir, uuid) {
 			super._init(0.0, _("Mensa Menu"));
 
 			this._settings = settings;
 			this._dir = dir;
 			this._session = new Soup.Session();
-			this._menuItems = [];
-			this._loadingItem = null;
+			this._cancellable = null;
+			this._dishes = null; // null while loading or after an error
 			this._dateOffset = 0; // Start with today (0 day offset)
-			this._settingsConnection = null;
+			this._previewItem = null;
+
+			// Dish photos are cached in the runtime dir: private to the user
+			// and cleared on logout, so the cache never needs pruning.
+			this._imageDir = GLib.build_filenamev([
+				GLib.get_user_runtime_dir(),
+				uuid,
+				"images",
+			]);
 
 			// Create horizontal layout for icon and arrows
 			this._layout = new St.BoxLayout({
@@ -89,171 +103,175 @@ const Indicator = GObject.registerClass(
 			this._layout.add_child(this._icon);
 			this.add_child(this._layout);
 
+			// Floating photo shown next to the menu while a dish is hovered
+			this._preview = new St.Widget({
+				style_class: "mensa-preview",
+				visible: false,
+			});
+			Main.uiGroup.add_child(this._preview);
+
+			this.menu.connect("open-state-changed", (menu, isOpen) => {
+				if (!isOpen) this._hidePreview();
+			});
+
 			// Setup menu
 			this._setupMenu();
 
 			// Connect to settings changes
-			this._settingsConnection = this._settings.connect("changed", () => {
-				this._updateDisplay();
-				this._fetchMensaMenu();
-			});
+			this._settingsConnections = [
+				this._settings.connect("changed::selected-mensas", () =>
+					this._refresh(),
+				),
+				this._settings.connect("changed::current-mensa-index", () =>
+					this._refresh(),
+				),
+				// Only the shown price changes, no need to fetch again
+				this._settings.connect("changed::price-category", () =>
+					this._renderDishes(),
+				),
+			];
 
 			// Initial fetch
+			this._refresh();
+		}
+
+		_setupMenu() {
+			// Header: mensa name and date, each with its own navigation arrows
+			this._mensaLabel = new St.Label({
+				style_class: "mensa-name",
+				x_expand: true,
+				y_align: Clutter.ActorAlign.CENTER,
+			});
+			this._prevMensaButton = this._createNavButton(
+				"go-previous-symbolic",
+				_("Vorherige Mensa"),
+				() => this._switchMensa(-1),
+			);
+			this._nextMensaButton = this._createNavButton(
+				"go-next-symbolic",
+				_("Nächste Mensa"),
+				() => this._switchMensa(1),
+			);
+
+			this._dateLabel = new St.Label({
+				style_class: "mensa-date",
+				x_expand: true,
+				y_align: Clutter.ActorAlign.CENTER,
+			});
+			this._prevDateButton = this._createNavButton(
+				"go-previous-symbolic",
+				_("Vorheriger Tag"),
+				() => {
+					this._dateOffset = Math.max(0, this._dateOffset - 1);
+					this._refresh();
+				},
+			);
+			this._nextDateButton = this._createNavButton(
+				"go-next-symbolic",
+				_("Nächster Tag"),
+				() => {
+					this._dateOffset = this._dateOffset + 1;
+					this._refresh();
+				},
+			);
+
+			const header = new St.BoxLayout({
+				vertical: true,
+				x_expand: true,
+				style_class: "mensa-header",
+			});
+			header.add_child(
+				this._createNavRow(
+					this._mensaLabel,
+					this._prevMensaButton,
+					this._nextMensaButton,
+				),
+			);
+			header.add_child(
+				this._createNavRow(
+					this._dateLabel,
+					this._prevDateButton,
+					this._nextDateButton,
+				),
+			);
+
+			// Not insensitive (reactive: false would dim the text), just inert
+			const headerItem = new PopupMenu.PopupBaseMenuItem({
+				activate: false,
+				hover: false,
+				can_focus: false,
+			});
+			headerItem.add_child(header);
+			this.menu.addMenuItem(headerItem);
+
+			this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+
+			// Dishes, loading indicator or error message
+			this._dishSection = new PopupMenu.PopupMenuSection();
+			this.menu.addMenuItem(this._dishSection);
+		}
+
+		_createNavButton(iconName, accessibleName, onClicked) {
+			const button = new St.Button({
+				child: new St.Icon({ icon_name: iconName }),
+				style_class: "icon-button mensa-nav-button",
+				accessible_name: accessibleName,
+				y_align: Clutter.ActorAlign.CENTER,
+			});
+			button.connect("clicked", onClicked);
+			return button;
+		}
+
+		_createNavRow(label, prevButton, nextButton) {
+			const row = new St.BoxLayout({
+				vertical: false,
+				style_class: "mensa-nav-row",
+			});
+			row.add_child(label);
+			row.add_child(prevButton);
+			row.add_child(nextButton);
+			return row;
+		}
+
+		_switchMensa(step) {
+			const selectedMensas = this._settings.get_strv("selected-mensas");
+			if (selectedMensas.length === 0) return;
+
+			const currentIndex = Math.min(
+				this._settings.get_int("current-mensa-index"),
+				selectedMensas.length - 1,
+			);
+			const newIndex =
+				(currentIndex + step + selectedMensas.length) % selectedMensas.length;
+			this._settings.set_int("current-mensa-index", newIndex);
+		}
+
+		_refresh() {
 			this._updateDisplay();
 			this._fetchMensaMenu();
 		}
 
-		_setupMenu() {
-			// Date navigation section
-			const dateSection = new PopupMenu.PopupMenuSection();
-
-			// Date navigation row
-			const dateBox = new St.BoxLayout({
-				vertical: false,
-				x_align: Clutter.ActorAlign.CENTER,
-			});
-
-			this._prevDateButton = new St.Button({
-				child: new St.Icon({
-					icon_name: "go-previous-symbolic",
-					style_class: "popup-menu-icon",
-				}),
-				style_class: "button",
-			});
-
-			this._dateLabel = new St.Label({
-				text: this._getDateString(),
-				style_class: "popup-menu-item",
-				x_align: Clutter.ActorAlign.CENTER,
-				x_expand: true,
-			});
-
-			this._nextDateButton = new St.Button({
-				child: new St.Icon({
-					icon_name: "go-next-symbolic",
-					style_class: "popup-menu-icon",
-				}),
-				style_class: "button",
-			});
-
-			this._prevDateButton.connect("clicked", () => {
-				this._dateOffset = Math.max(0, this._dateOffset - 1);
-				this._updateDisplay();
-				this._fetchMensaMenu();
-			});
-
-			this._nextDateButton.connect("clicked", () => {
-				this._dateOffset = this._dateOffset + 1;
-				this._updateDisplay();
-				this._fetchMensaMenu();
-			});
-
-			dateBox.add_child(this._prevDateButton);
-			dateBox.add_child(this._dateLabel);
-			dateBox.add_child(this._nextDateButton);
-
-			const dateItem = new PopupMenu.PopupBaseMenuItem({
-				reactive: false,
-			});
-			dateItem.add_child(dateBox);
-			dateSection.addMenuItem(dateItem);
-
-			this.menu.addMenuItem(dateSection);
-
-			// Mensa navigation section
-			this._mensaSection = new PopupMenu.PopupMenuSection();
-			this.menu.addMenuItem(this._mensaSection);
-			this._setupMensaNavigation(); // Refresh button
-			this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-
-			this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-		}
-
-		_setupMensaNavigation() {
-			// Clear existing mensa navigation
-			this._mensaSection.removeAll();
-
-			const selectedMensas = this._settings.get_strv("selected-mensas");
-
-			if (selectedMensas.length >= 1) {
-				const mensaBox = new St.BoxLayout({
-					vertical: false,
-					x_align: Clutter.ActorAlign.CENTER,
-				});
-
-				// Only add navigation arrows if there are multiple mensas
-				if (selectedMensas.length > 1) {
-					this._prevMensaButton = new St.Button({
-						child: new St.Icon({
-							icon_name: "go-previous-symbolic",
-							style_class: "popup-menu-icon",
-						}),
-						style_class: "button",
-					});
-
-					this._prevMensaButton.connect("clicked", () => {
-						const currentIndex = this._settings.get_int("current-mensa-index");
-						const selectedMensas = this._settings.get_strv("selected-mensas");
-						const newIndex =
-							(currentIndex - 1 + selectedMensas.length) %
-							selectedMensas.length;
-						this._settings.set_int("current-mensa-index", newIndex);
-					});
-
-					mensaBox.add_child(this._prevMensaButton);
-				}
-
-				// Always show the mensa label
-				this._mensaLabel = new St.Label({
-					text: this._getCurrentMensaName(),
-					style_class: "popup-menu-item",
-					x_align: Clutter.ActorAlign.CENTER,
-					x_expand: true,
-				});
-
-				mensaBox.add_child(this._mensaLabel);
-
-				// Only add navigation arrows if there are multiple mensas
-				if (selectedMensas.length > 1) {
-					this._nextMensaButton = new St.Button({
-						child: new St.Icon({
-							icon_name: "go-next-symbolic",
-							style_class: "popup-menu-icon",
-						}),
-						style_class: "button",
-					});
-
-					this._nextMensaButton.connect("clicked", () => {
-						const currentIndex = this._settings.get_int("current-mensa-index");
-						const selectedMensas = this._settings.get_strv("selected-mensas");
-						const newIndex = (currentIndex + 1) % selectedMensas.length;
-						this._settings.set_int("current-mensa-index", newIndex);
-					});
-
-					mensaBox.add_child(this._nextMensaButton);
-				}
-
-				const mensaItem = new PopupMenu.PopupBaseMenuItem({
-					reactive: false,
-				});
-				mensaItem.add_child(mensaBox);
-				this._mensaSection.addMenuItem(mensaItem);
-			}
-		}
-
 		_updateDisplay() {
-			// Update date label
-			if (this._dateLabel) {
-				this._dateLabel.text = this._getDateString();
-			}
+			this._dateLabel.text = this._getDateString();
+			this._mensaLabel.text = this._getCurrentMensaName();
 
-			// Update mensa navigation
-			this._setupMensaNavigation();
+			// There is no going back before today
+			this._prevDateButton.reactive = this._dateOffset > 0;
 
-			// Update mensa label if it exists
-			if (this._mensaLabel) {
-				this._mensaLabel.text = this._getCurrentMensaName();
-			}
+			// Only show mensa arrows if there are multiple mensas
+			const hasMultipleMensas =
+				this._settings.get_strv("selected-mensas").length > 1;
+			this._prevMensaButton.visible = hasMultipleMensas;
+			this._nextMensaButton.visible = hasMultipleMensas;
+		}
+
+		_getDate() {
+			return GLib.DateTime.new_now_local().add_days(this._dateOffset);
+		}
+
+		_getIsoDateString() {
+			// Local date, toISOString() would give the UTC date around midnight
+			return this._getDate().format("%Y-%m-%d");
 		}
 
 		_getDateString() {
@@ -262,12 +280,15 @@ const Indicator = GObject.registerClass(
 			date.setDate(date.getDate() + this._dateOffset);
 
 			const options = {
-				weekday: "short",
+				weekday: "long",
 				year: "numeric",
-				month: "short",
-				day: "numeric",
+				month: "2-digit",
+				day: "2-digit",
 			};
-			return date.toLocaleDateString("de-DE", options);
+			const dateString = date.toLocaleDateString("de-DE", options);
+
+			const relativeDay = [_("Heute"), _("Morgen")][this._dateOffset];
+			return relativeDay ? `${relativeDay} · ${dateString}` : dateString;
 		}
 
 		_getCurrentMensaName() {
@@ -292,15 +313,14 @@ const Indicator = GObject.registerClass(
 		}
 
 		_fetchMensaMenu() {
-			// Clear existing menu items
-			this._clearMenuItems();
+			// Drop responses of earlier requests (e.g. when clicking through dates quickly)
+			this._cancellable?.cancel();
+			this._cancellable = new Gio.Cancellable();
 
-			// Show loading indicator
-			this._showLoading();
+			this._dishes = null;
+			this._showStatus(_("Lade Speiseplan..."), "mensa-loading");
 
-			const date = new Date();
-			date.setDate(date.getDate() + this._dateOffset);
-			const dateString = date.toISOString().split("T")[0];
+			const dateString = this._getIsoDateString();
 
 			// Get current mensa ID
 			const mensaId = this._getCurrentMensaId();
@@ -341,127 +361,269 @@ const Indicator = GObject.registerClass(
 			this._session.send_and_read_async(
 				message,
 				GLib.PRIORITY_DEFAULT,
-				null,
+				this._cancellable,
 				(session, result) => {
 					try {
 						const bytes = session.send_and_read_finish(result);
+						if (message.get_status() !== Soup.Status.OK)
+							throw new Error(`HTTP status ${message.get_status()}`);
+
 						const decoder = new TextDecoder("utf-8");
 						const response = decoder.decode(bytes.get_data());
 
-						console.log(`Response length: ${response.length}`);
-						console.log(`Fetching menu for mensa ${mensaId} on ${dateString}`);
-
-						this._parseMenuResponse(response);
+						this._dishes = parseMenu(response);
+						console.log(
+							`Found ${this._dishes.length} dishes for mensa ${mensaId} on ${dateString}`,
+						);
+						this._renderDishes();
 					} catch (error) {
-						console.error("Error fetching menu:", error);
-						this._showError(_("Failed to fetch menu"));
+						if (this._isCancelled(error)) return;
 
-						// fallback: try again
-						//setTimeout(() => {
-						//	this._fetchMensaMenu();
-						//}, 5000); // Retry after 5 seconds
+						console.error("Error fetching menu:", error);
+						this._showStatus(_("Failed to fetch menu"), "mensa-error");
 					}
 				},
 			);
 		}
 
-		_parseMenuResponse(html) {
-			this._hideLoading();
+		_isCancelled(error) {
+			return (
+				error instanceof GLib.Error &&
+				error.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)
+			);
+		}
 
-			// Simple approach: find all food titles and prices separately, then match them
-			const titlePattern =
-				/<p[^>]*class="[^"]*food_title[^"]*"[^>]*>\s*(.*?)\s*<\/p>/gi;
-			const pricePattern =
-				/<p[^>]*class="[^"]*font-weight-bold text-dark prices[^"]*"[^>]*>\s*([^\/]+)/gi;
+		_renderDishes() {
+			// Still loading or the request failed: keep the status message
+			if (this._dishes === null) return;
 
-			const titles = [...html.matchAll(titlePattern)];
-			const prices = [...html.matchAll(pricePattern)];
+			this._hidePreview();
+			this._dishSection.removeAll();
 
-			console.log(`Found ${titles.length} titles and ${prices.length} prices`);
-
-			if (titles.length === 0) {
-				this._showError(_("Kein Angebot an diesem Tag gefunden"));
+			if (this._dishes.length === 0) {
+				this._showStatus(
+					_("Kein Angebot an diesem Tag gefunden"),
+					"mensa-error",
+				);
 				return;
 			}
 
-			for (let i = 0; i < titles.length; i++) {
-				const title = this._cleanHtmlText(titles[i][1]).trim();
-				// remove allergies - remove patterns like [15], [A1], etc.
-				const cleanTitle = title.replace(/\s*\[[^\]]+\]\s*/g, "").trim();
+			// Index into the "Studis / Mitarbeitende / Gäste" prices
+			const priceIndex = this._settings.get_enum("price-category");
+			const getPrice = (dish) =>
+				dish.prices[priceIndex] ?? dish.prices[0] ?? "";
+			// "3,80 €" -> 3.8, dishes without a price end up last
+			const getPriceValue = (dish) =>
+				parseFloat(getPrice(dish).replace(",", ".")) || 0;
 
-				const price =
-					i < prices.length
-						? `${this._cleanHtmlText(prices[i][1]).trim()} €`
-						: "";
+			// Most expensive first, equal prices keep the website's order
+			const dishes = [...this._dishes].sort(
+				(a, b) => getPriceValue(b) - getPriceValue(a),
+			);
 
-				const menuText = price ? `${price} - ${cleanTitle}` : cleanTitle;
-				console.log(`Adding menu item: ${menuText}`);
-				this._addMenuItem(menuText);
-			}
-
-			// Fallback: if no dishes found, try the simple parsing method
-			if (this._menuItems.length === 0) {
-				console.log("No items found, trying fallback parsing");
-				this._parseSimpleMenu(html);
+			for (const dish of dishes) {
+				this._dishSection.addMenuItem(
+					this._createDishItem(dish, getPrice(dish)),
+				);
 			}
 		}
 
-		_parseSimpleMenu(html) {
-			// Fallback parsing method - look for food_title classes directly
-			const titlePattern =
-				/<p[^>]*class="[^"]*food_title[^"]*"[^>]*>\s*(.*?)\s*<\/p>/gi;
-			const matches = [...html.matchAll(titlePattern)];
+		_createDishItem(dish, price) {
+			const item = new PopupMenu.PopupBaseMenuItem({
+				style_class: "mensa-dish",
+			});
 
-			if (matches.length === 0) {
-				this._showError(_("Could not parse menu data"));
-				return;
+			const box = new St.BoxLayout({
+				vertical: true,
+				x_expand: true,
+				style_class: "mensa-dish-box",
+			});
+
+			// Title and the price of the selected category side by side
+			const header = new St.BoxLayout({
+				vertical: false,
+				style_class: "mensa-dish-header",
+			});
+
+			const title = new St.Label({
+				text: dish.title,
+				style_class: "mensa-dish-title",
+				x_expand: true,
+			});
+			this._enableLineWrap(title);
+			header.add_child(title);
+
+			const priceLabel = new St.Label({
+				text: price,
+				style_class: "mensa-dish-price",
+				y_align: Clutter.ActorAlign.START,
+			});
+			header.add_child(priceLabel);
+
+			box.add_child(header);
+
+			if (dish.sides.length > 0) {
+				const sides = new St.Label({ style_class: "mensa-dish-sides" });
+				sides.clutter_text.set_markup(
+					`<b>${_("Wahlbeilagen")}:</b> ${GLib.markup_escape_text(dish.sides.join(", "), -1)}`,
+				);
+				this._enableLineWrap(sides);
+				box.add_child(sides);
 			}
 
-			for (const match of matches) {
-				const cleanText = this._cleanHtmlText(match[1]).trim();
-				// remove allergies - remove patterns like [15], [A1], etc.
-				const finalText = cleanText.replace(/\s*\[[^\]]+\]\s*/g, "").trim();
-				if (finalText && finalText.length > 5) {
-					console.log(`Adding fallback menu item: ${finalText}`);
-					this._addMenuItem(finalText);
+			if (dish.tags.length > 0) {
+				const tags = new St.BoxLayout({
+					vertical: false,
+					style_class: "mensa-dish-tags",
+				});
+				for (const tag of dish.tags) {
+					tags.add_child(
+						new St.Label({ text: tag, style_class: "mensa-dish-tag" }),
+					);
 				}
+				box.add_child(tags);
 			}
-		}
 
-		_cleanHtmlText(text) {
-			// Remove HTML tags and decode entities
-			return text
-				.replace(/<[^>]*>/g, "")
-				.replace(/&nbsp;/g, " ")
-				.replace(/&amp;/g, "&")
-				.replace(/&lt;/g, "<")
-				.replace(/&gt;/g, ">")
-				.replace(/&quot;/g, '"')
-				.replace(/&#39;/g, "'")
-				.trim();
-		}
+			item.add_child(box);
 
-		_addMenuItem(text) {
-			if (!text || text.length === 0) return;
+			// "active" covers both mouse hover and keyboard focus
+			item.connect("notify::active", () => {
+				if (item.active) this._showPreview(item, dish);
+				else if (this._previewItem === item) this._hidePreview();
+			});
 
-			const item = new PopupMenu.PopupMenuItem(text);
-			item.label.clutter_text.set_line_wrap(true);
-			item.label.clutter_text.set_max_length(100);
-			item.actor.add_style_class_name("mensa-menu-item");
 			item.connect("activate", () => {
 				this._openMensaWebsite();
 			});
-			this.menu.addMenuItem(item);
-			this._menuItems.push(item);
+
+			return item;
 		}
 
-		_addInfoLink() {}
+		_enableLineWrap(label) {
+			label.clutter_text.line_wrap = true;
+			label.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
+			label.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+		}
+
+		_showPreview(item, dish) {
+			if (!dish.image) {
+				this._hidePreview();
+				return;
+			}
+
+			const file = this._getImageFile(dish.image);
+			if (file.query_exists(null)) {
+				this._previewItem = item;
+				this._displayPreview(item, file);
+				return;
+			}
+
+			// Don't keep showing the previous dish while this photo downloads
+			this._hidePreview();
+			this._previewItem = item;
+			this._downloadImage(dish.image, file, () => {
+				// The pointer may have moved on in the meantime
+				if (this._previewItem === item && this.menu.isOpen)
+					this._displayPreview(item, file);
+			});
+		}
+
+		_displayPreview(item, file) {
+			this._preview.style = `background-image: url("${file.get_uri()}");`;
+			this._positionPreview(item);
+			Main.uiGroup.set_child_above_sibling(this._preview, null);
+
+			if (!this._preview.visible) {
+				this._preview.opacity = 0;
+				this._preview.show();
+				this._preview.ease({
+					opacity: 255,
+					duration: 150,
+					mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+				});
+			}
+		}
+
+		_hidePreview() {
+			this._previewItem = null;
+			this._preview?.remove_all_transitions();
+			this._preview?.hide();
+		}
+
+		_positionPreview(item) {
+			const monitor =
+				Main.layoutManager.findMonitorForActor(this.menu.actor) ??
+				Main.layoutManager.primaryMonitor;
+			const [menuX] = this.menu.box.get_transformed_position();
+			const [menuWidth] = this.menu.box.get_transformed_size();
+			const [, itemY] = item.get_transformed_position();
+			const [, , width, height] = this._preview.get_preferred_size();
+
+			// Prefer the left side of the menu, the indicator usually sits on the right
+			let x = menuX - width - PREVIEW_GAP;
+			if (x < monitor.x) x = menuX + menuWidth + PREVIEW_GAP;
+
+			const y = Math.max(
+				monitor.y,
+				Math.min(itemY, monitor.y + monitor.height - height),
+			);
+
+			this._preview.set_position(Math.round(x), Math.round(y));
+		}
+
+		_getImageFile(url) {
+			const name = GLib.compute_checksum_for_string(
+				GLib.ChecksumType.SHA1,
+				url,
+				-1,
+			);
+			return Gio.File.new_for_path(
+				GLib.build_filenamev([this._imageDir, `${name}.png`]),
+			);
+		}
+
+		_downloadImage(url, file, callback) {
+			const message = Soup.Message.new("GET", url);
+			if (!message) return;
+
+			const cancellable = this._cancellable;
+			this._session.send_and_read_async(
+				message,
+				GLib.PRIORITY_DEFAULT,
+				cancellable,
+				(session, result) => {
+					try {
+						const bytes = session.send_and_read_finish(result);
+						if (message.get_status() !== Soup.Status.OK)
+							throw new Error(`HTTP status ${message.get_status()}`);
+
+						GLib.mkdir_with_parents(this._imageDir, 0o700);
+						file.replace_contents_bytes_async(
+							bytes,
+							null,
+							false,
+							Gio.FileCreateFlags.REPLACE_DESTINATION,
+							cancellable,
+							(source, res) => {
+								try {
+									source.replace_contents_finish(res);
+									callback();
+								} catch (error) {
+									if (!this._isCancelled(error))
+										console.error("Error saving dish image:", error);
+								}
+							},
+						);
+					} catch (error) {
+						if (!this._isCancelled(error))
+							console.error("Error fetching dish image:", error);
+					}
+				},
+			);
+		}
 
 		_openMensaWebsite() {
-			// Get tomorrow's date and current mensa
-			const date = new Date();
-			date.setDate(date.getDate() + this._dateOffset);
-			const dateString = date.toISOString().split("T")[0];
+			const dateString = this._getIsoDateString();
 			const mensaId = this._getCurrentMensaId();
 
 			// Construct URL - this opens the iframe URL directly which shows the menu
@@ -483,74 +645,31 @@ const Indicator = GObject.registerClass(
 			}
 		}
 
-		_showLoading() {
-			this._loadingItem = new PopupMenu.PopupMenuItem(_("Lade Speiseplan..."));
-			this._loadingItem.setSensitive(false);
-			this._loadingItem.actor.add_style_class_name("mensa-loading");
-			this.menu.addMenuItem(this._loadingItem);
-		}
+		_showStatus(message, styleClass) {
+			this._hidePreview();
+			this._dishSection.removeAll();
 
-		_hideLoading() {
-			if (this._loadingItem) {
-				this._loadingItem.destroy();
-				this._loadingItem = null;
-			}
-		}
-
-		_showError(message) {
-			this._hideLoading();
-			const errorItem = new PopupMenu.PopupMenuItem(message);
-			errorItem.setSensitive(false);
-			errorItem.actor.add_style_class_name("mensa-error");
-			this.menu.addMenuItem(errorItem);
-		}
-
-		_clearMenuItems() {
-			// Clear our tracked menu items
-			for (const item of this._menuItems) {
-				item.destroy();
-			}
-			this._menuItems = [];
-
-			// Clear loading item if it exists
-			if (this._loadingItem) {
-				this._loadingItem.destroy();
-				this._loadingItem = null;
-			}
-
-			// Only remove menu items that are actual food items or error messages
-			// Keep navigation controls and separators
-			const menuItems = this.menu._getMenuItems();
-			const itemsToRemove = [];
-
-			for (const item of menuItems) {
-				// Remove items that have our specific style classes
-				if (
-					item.actor &&
-					(item.actor.has_style_class_name("mensa-menu-item") ||
-						item.actor.has_style_class_name("mensa-error") ||
-						item.actor.has_style_class_name("mensa-loading") ||
-						item.actor.has_style_class_name("mensa-separator") ||
-						item.actor.has_style_class_name("mensa-info-link"))
-				) {
-					itemsToRemove.push(item);
-				}
-			}
-
-			for (const item of itemsToRemove) {
-				item.destroy();
-			}
+			const item = new PopupMenu.PopupMenuItem(message);
+			item.setSensitive(false);
+			item.add_style_class_name(styleClass);
+			this._dishSection.addMenuItem(item);
 		}
 
 		destroy() {
+			this._cancellable?.cancel();
+			this._cancellable = null;
 			if (this._session) {
+				this._session.abort();
 				this._session = null;
 			}
-			if (this._settings && this._settingsConnection) {
-				this._settings.disconnect(this._settingsConnection);
-				this._settingsConnection = null;
+			if (this._settings) {
+				for (const id of this._settingsConnections)
+					this._settings.disconnect(id);
+				this._settingsConnections = [];
 			}
 			this._settings = null;
+			this._preview?.destroy();
+			this._preview = null;
 			super.destroy();
 		}
 	},
@@ -559,7 +678,7 @@ const Indicator = GObject.registerClass(
 export default class MensaExtension extends Extension {
 	enable() {
 		this._settings = this.getSettings();
-		this._indicator = new Indicator(this._settings, this.dir);
+		this._indicator = new Indicator(this._settings, this.dir, this.uuid);
 		Main.panel.addToStatusArea(this.uuid, this._indicator);
 	}
 

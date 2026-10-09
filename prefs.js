@@ -51,6 +51,30 @@ export default class MensaPreferences extends ExtensionPreferences {
 
 		window.add(page);
 
+		// Price category shown in the menu (order matches the enum in the schema)
+		const priceGroup = new Adw.PreferencesGroup({
+			title: _("Preise"),
+		});
+
+		page.add(priceGroup);
+
+		const priceRow = new Adw.ComboRow({
+			title: _("Preiskategorie"),
+			subtitle: _("Welcher Preis bei den Gerichten angezeigt wird"),
+			model: Gtk.StringList.new([
+				_("Studierende"),
+				_("Mitarbeitende"),
+				_("Gäste"),
+			]),
+			selected: settings.get_enum("price-category"),
+		});
+
+		priceRow.connect("notify::selected", () => {
+			settings.set_enum("price-category", priceRow.selected);
+		});
+
+		priceGroup.add(priceRow);
+
 		// Create a preferences group for mensa selection
 		const group = new Adw.PreferencesGroup({
 			title: _("Select Mensas"),

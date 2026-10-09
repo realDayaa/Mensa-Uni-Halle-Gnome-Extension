@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist>
+  <enum id="org.gnome.shell.extensions.mensa.PriceCategory">
+    <value nick="student" value="0"/>
+    <value nick="employee" value="1"/>
+    <value nick="guest" value="2"/>
+  </enum>
   <schema path="/org/gnome/shell/extensions/mensa/" id="org.gnome.shell.extensions.mensa">
     <key name="selected-mensas" type="as">
       <default>['3', '5', '7', '8', '9', '10', '12', '13', '14', '16', '17', '22']</default>
@@ -10,6 +15,11 @@
       <default>0</default>
       <summary>Current Mensa Index</summary>
       <description>Index of the currently selected mensa in the selected mensas list</description>
+    </key>
+    <key name="price-category" enum="org.gnome.shell.extensions.mensa.PriceCategory">
+      <default>'student'</default>
+      <summary>Price Category</summary>
+      <description>Which price is shown for each dish: students, employees or guests</description>
     </key>
   </schema>
 </schemalist>

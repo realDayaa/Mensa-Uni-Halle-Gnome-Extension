@@ -1,12 +1,87 @@
 /* Mensa Extension Styling */
 
-.mensa-menu-item {
-    padding: 8px 12px;
-    max-width: 400px;
+/* The second declaration uses the GNOME accent color (GNOME 47+),
+   older versions ignore it and keep the fallback. */
+
+.mensa-header {
+    spacing: 2px;
 }
 
-.mensa-menu-item:hover {
-    background-color: rgba(255, 255, 255, 0.1);
+.mensa-nav-row {
+    spacing: 4px;
+}
+
+.mensa-name {
+    font-size: 1.1em;
+    font-weight: bold;
+}
+
+.mensa-date {
+    font-size: 0.9em;
+}
+
+/* Small flat round arrows. Extension styles take precedence over all
+   theme rules, so the hover/pressed backgrounds have to be set here too;
+   the theme's .icon-button:insensitive still dims the icon. */
+.mensa-nav-button {
+    padding: 6px;
+    background-color: transparent;
+}
+
+.mensa-nav-button:hover {
+    background-color: rgba(127, 127, 127, 0.2);
+}
+
+.mensa-nav-button:active {
+    background-color: rgba(127, 127, 127, 0.35);
+}
+
+.mensa-nav-button:insensitive {
+    background-color: transparent;
+}
+
+.mensa-dish-box {
+    width: 360px;
+    spacing: 4px;
+}
+
+.mensa-dish-header {
+    spacing: 12px;
+}
+
+.mensa-dish-title {
+    color: #3584e4;
+    color: -st-accent-color;
+}
+
+.mensa-dish-price {
+    font-weight: bold;
+    color: #3584e4;
+    color: -st-accent-color;
+}
+
+.mensa-dish-sides {
+    font-size: 0.9em;
+}
+
+.mensa-dish-tags {
+    spacing: 6px;
+    padding-top: 2px;
+}
+
+.mensa-dish-tag {
+    font-size: 0.85em;
+    padding: 1px 8px;
+    border-radius: 99px;
+    background-color: rgba(127, 127, 127, 0.2);
+}
+
+.mensa-preview {
+    width: 320px;
+    height: 240px;
+    border-radius: 12px;
+    background-color: #ffffff;
+    background-size: cover;
 }
 
 .mensa-loading {
@@ -17,23 +92,4 @@
 .mensa-error {
     color: #ff6b6b;
     font-style: italic;
-}
-
-.mensa-separator {
-    margin: 6px 0;
-}
-
-.mensa-more-info {
-    color: #999;
-    font-style: italic;
-}
-
-.mensa-info-link {
-    color: #3584e4;
-    font-style: italic;
-}
-
-.mensa-info-link:hover {
-    color: #1c71d8;
-    background-color: rgba(53, 132, 228, 0.1);
 }

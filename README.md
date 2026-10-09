@@ -8,9 +8,10 @@ A GNOME Shell extension that displays today's mensa menu for University of Halle
 
 ### 🍽️ **Menu Display**
 
-- Shows dish names with student prices
-- Clean, readable format in the dropdown menu
-- For allergy information and images, simply click on a menu item to open the detailed view in your browser
+- Shows dish names with one price (students by default, employees or guests can be chosen in the preferences)
+- Shows the Wahlbeilagen (side dishes to choose from) and tags like vegan, Fisch or Klima-Teller
+- Hover over a dish (or move to it with the keyboard) to see a photo of it next to the menu
+- For allergy information, simply click on a menu item to open the detailed view in your browser
 
 ### 🏫 **Multiple Mensa Support**
 
@@ -40,6 +41,7 @@ A GNOME Shell extension that displays today's mensa menu for University of Halle
 ### ⚙️ **Configuration**
 
 - Access preferences through GNOME Extensions app
+- Choose the price category: Studierende, Mitarbeitende or Gäste
 - Toggle mensas on/off with switches
 - Settings are saved and persist between sessions
 
@@ -89,9 +91,9 @@ Or use the GNOME Extensions app to enable "Mensa Uni Halle".
 The dropdown menu shows:
 
 ```
-← [Date] →          (Navigate dates)
-← [Mensa Name] →    (Navigate mensas, if multiple selected)
-─────────────────
+Mensa Name                 ‹ ›   (Navigate mensas, if multiple selected)
+Heute · Freitag, 09.10.    ‹ ›   (Navigate dates)
+─────────────────────────────────
 Menu items...
 ```
 
@@ -99,7 +101,8 @@ Menu items...
 
 - **Data Source**: meine-mensa.de API
 - **Update Frequency**: Manual refresh (click "Refresh Menu")
-- **Price Display**: Shows student prices only (first price in the list)
+- **Price Display**: Shows the price of the selected category (student price by default)
+- **Dish Photos**: Downloaded on first hover and cached in `$XDG_RUNTIME_DIR/mensa@dayaa.de/` (cleared on logout)
 - **Language**: German (menu items and interface)
 - **Compatibility**: GNOME Shell 46+
 
@@ -108,6 +111,7 @@ Menu items...
 The extension consists of:
 
 - `extension.js` - Main extension logic
+- `parser.js` - Parses the meine-mensa.de HTML into dishes (no GNOME imports, testable standalone)
 - `prefs.js` - Preferences window
 - `metadata.json` - Extension metadata
 - `schemas/` - GSettings schema for preferences
@@ -117,7 +121,15 @@ The extension consists of:
 
 - `selected-mensas`: Array of selected mensa IDs
 - `current-mensa-index`: Currently active mensa index
-- `date-offset`: Days offset from today (0=today, 1=tomorrow, etc.)
+- `price-category`: Which price is shown (`student`, `employee` or `guest`)
+
+### Testing the Parser
+
+```bash
+gjs -m test/test_parsing.js [path/to/response.html]
+```
+
+Defaults to `menu_response.html`. Prints the parsed dishes and exits non-zero if nothing could be parsed.
 
 ## Troubleshooting
 

@@ -1,50 +1,33 @@
-const fs = require("fs");
+// Run with: gjs -m test/test_parsing.js [path/to/response.html]
+// Defaults to menu_response.html (see test/test.js for fetching a fresh one).
+import GLib from "gi://GLib";
+import System from "system";
 
-// Read the HTML response
-const html = fs.readFileSync("menu_response.html", "utf8");
+import { parseMenu } from "../parser.js";
 
-function cleanHtmlText(text) {
-	return text
-		.replace(/<[^>]*>/g, "")
-		.replace(/&nbsp;/g, " ")
-		.replace(/&amp;/g, "&")
-		.replace(/&lt;/g, "<")
-		.replace(/&gt;/g, ">")
-		.replace(/&quot;/g, '"')
-		.replace(/&#39;/g, "'")
-		.trim();
-}
+const path = ARGV[0] ?? "menu_response.html";
+const [, bytes] = GLib.file_get_contents(path);
+const html = new TextDecoder("utf-8").decode(bytes);
 
-// Parse HTML to extract menu items based on the actual structure
-const foodContainerPattern =
-	/<div class="col-md-6 col-lg-4 mt-3">[\s\S]*?<\/div>\s*<\/div>\s*<\/div>\s*<\/div>/gi;
-const namePattern =
-	/<p[^>]*class="[^"]*food_title[^"]*"[^>]*>\s*(.*?)\s*<\/p>/i;
-const pricePattern =
-	/<p[^>]*class="[^"]*font-weight-bold text-dark prices[^"]*"[^>]*>\s*([^\/]+)/i;
-const imagePattern =
-	/<img[^>]*src="([^"]*)"[^>]*title="([^"]*)"[^>]*alt="([^"]*)"[^>]*\/>/i;
+const dishes = parseMenu(html);
+console.log(`Found ${dishes.length} dishes in ${path}`);
 
-const foodContainers = html.match(foodContainerPattern) || [];
+let failures = 0;
+dishes.forEach((dish, i) => {
+	console.log(`${i + 1}. ${dish.title}`);
+	console.log(`   Preise: ${dish.prices.join(" / ")}`);
+	if (dish.sides.length) console.log(`   Wahlbeilagen: ${dish.sides.join(", ")}`);
+	if (dish.tags.length) console.log(`   Tags: ${dish.tags.join(", ")}`);
+	console.log(`   Bild: ${dish.image}`);
 
-console.log(`Found ${foodContainers.length} food containers`);
+	if (dish.prices.length !== 3) {
+		console.error(`   ✗ expected 3 prices, got ${dish.prices.length}`);
+		failures++;
+	}
+	if (/[[\]<>]/.test(dish.title + dish.sides.join(""))) {
+		console.error("   ✗ leftover markup or allergen markers");
+		failures++;
+	}
+});
 
-// Alternative approach: find all food titles and prices separately, then match them
-const titlePattern =
-	/<p[^>]*class="[^"]*food_title[^"]*"[^>]*>\s*(.*?)\s*<\/p>/gi;
-const pricePatternGlobal =
-	/<p[^>]*class="[^"]*font-weight-bold text-dark prices[^"]*"[^>]*>\s*([^\/]+)/gi;
-
-const titles = [...html.matchAll(titlePattern)];
-console.log(titles);
-const prices = [...html.matchAll(pricePatternGlobal)];
-
-console.log(`Found ${titles.length} titles and ${prices.length} prices`);
-
-for (let i = 0; i < titles.length; i++) {
-	const title = cleanHtmlText(titles[i][1]).trim();
-	const price =
-		i < prices.length ? `${cleanHtmlText(prices[i][1]).trim()}€` : "";
-
-	console.log(`${i + 1}. ${title} - ${price}`);
-}
+if (dishes.length === 0 || failures > 0) System.exit(1);

@@ -11,6 +11,7 @@ mkdir -p "$EXTENSION_DIR"
 
 # Copy files
 cp extension.js "$EXTENSION_DIR/"
+cp parser.js "$EXTENSION_DIR/"
 cp prefs.js "$EXTENSION_DIR/"
 cp metadata.json "$EXTENSION_DIR/"
 cp stylesheet.css "$EXTENSION_DIR/"
