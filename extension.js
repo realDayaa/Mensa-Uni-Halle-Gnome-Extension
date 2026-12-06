@@ -32,8 +32,22 @@ import * as PanelMenu from "resource:///org/gnome/shell/ui/panelMenu.js";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
+import * as Config from "resource:///org/gnome/shell/misc/config.js";
 
 import { parseMenu } from "./parser.js";
+
+// St.BoxLayout replaced `vertical` with `orientation` in GNOME 48 and dropped
+// `vertical` in GNOME 51; 46 and 47 only know `vertical`.
+const SHELL_MAJOR = parseInt(Config.PACKAGE_VERSION.split(".")[0], 10);
+function boxOrientation(vertical) {
+	if (SHELL_MAJOR >= 48)
+		return {
+			orientation: vertical
+				? Clutter.Orientation.VERTICAL
+				: Clutter.Orientation.HORIZONTAL,
+		};
+	return { vertical };
+}
 
 const MENSAS = [
 	{ id: "3", name: "Harzmensa" },
@@ -76,7 +90,7 @@ const Indicator = GObject.registerClass(
 
 			// Create horizontal layout for icon and arrows
 			this._layout = new St.BoxLayout({
-				vertical: false,
+				...boxOrientation(false),
 				x_align: Clutter.ActorAlign.CENTER,
 				y_align: Clutter.ActorAlign.CENTER,
 			});
@@ -176,7 +190,7 @@ const Indicator = GObject.registerClass(
 			);
 
 			const header = new St.BoxLayout({
-				vertical: true,
+				...boxOrientation(true),
 				x_expand: true,
 				style_class: "mensa-header",
 			});
@@ -224,7 +238,7 @@ const Indicator = GObject.registerClass(
 
 		_createNavRow(label, prevButton, nextButton) {
 			const row = new St.BoxLayout({
-				vertical: false,
+				...boxOrientation(false),
 				style_class: "mensa-nav-row",
 			});
 			row.add_child(label);
@@ -434,14 +448,14 @@ const Indicator = GObject.registerClass(
 			});
 
 			const box = new St.BoxLayout({
-				vertical: true,
+				...boxOrientation(true),
 				x_expand: true,
 				style_class: "mensa-dish-box",
 			});
 
 			// Title and the price of the selected category side by side
 			const header = new St.BoxLayout({
-				vertical: false,
+				...boxOrientation(false),
 				style_class: "mensa-dish-header",
 			});
 
@@ -473,7 +487,7 @@ const Indicator = GObject.registerClass(
 
 			if (dish.tags.length > 0) {
 				const tags = new St.BoxLayout({
-					vertical: false,
+					...boxOrientation(false),
 					style_class: "mensa-dish-tags",
 				});
 				for (const tag of dish.tags) {
